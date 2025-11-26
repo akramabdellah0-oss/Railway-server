@@ -1,36 +1,57 @@
+javascript
 const express = require('express');
 const cors = require('cors');
 const stripe = require('stripe')(process.env.STRIPE_SECRET_KEY);
 const helmet = require('helmet');
 const compression = require('compression');
+const rateLimit = require('express-rate-limit');
 require('dotenv').config();
 
 const app = express();
 
+// Rate limiting
+const limiter = rateLimit({
+  windowMs: 15 * 60 * 1000, // 15 minutes
+  max: 100 // limit each IP to 100 requests per windowMs
+    error: 'Too many requests from this IP, please try again later.'
+  },
+  standardHeaders: true,
+  legacyHeaders: false,
+});
+
 // Middleware
 app.use(helmet());
 app.use(compression());
+app.use(limiter);
 app.use(cors({
-  origin: ['chrome-extension://' + process.env.EXTENSION_ID, 'http://localhost:3000'],
+  origin: function (origin, callback) {
+    // Allow requests with no origin (like mobile apps or curl requests)
+    if (!origin) return callback(null, true);
+    
+    const allowedOrigins = [
+      'chrome-extension://' + process.env.EXTENSION_ID,
+      'http://localhost:3000',
+      'http://localhost:5173'
+    ];
+    
+    if (allowedOrigins.indexOf(origin) !== -1) {
+      callback(null, true);
+    } else {
+      callback(new Error('Not allowed by CORS'));
+    }
+  },
   credentials: true
 }));
 app.use(express.json({ limit: '10mb' }));
 app.use(express.urlencoded({ extended: true }));
-
-// Rate limiting
-const rateLimit = require('express-rate-limit');
-const limiter = rateLimit({
-  windowMs: 15 * 60 * 1000, // 15 minutes
-  max: 100 // limit each IP to 100 requests per windowMs
-});
-app.use(limiter);
 
 // Health check endpoint
 app.get('/api/health', (req, res) => {
   res.json({ 
     status: 'OK', 
     timestamp: new Date().toISOString(),
-    version: '1.0.0'
+    version: '1.0.0',
+    environment: process.env.NODE_ENV || 'development'
   });
 });
 
@@ -47,15 +68,16 @@ app.get('/api/check-license', async (req, res) => {
       });
     }
 
-    // TODO: Implement your license verification logic here
-    // For now, returning a mock response
+    // Mock license data - replace with your database logic
     const mockLicenseData = {
       is_premium: false,
       plan: 'Free',
       expires_at: null,
-      features: ['basic_autofill']
+      features: ['basic_autofill'],
+      user_id: user_id
     };
 
+    console.log(`License check for user: ${user_id}`);
     res.json(mockLicenseData);
   } catch (error) {
     console.error('License check error:', error);
@@ -71,6 +93,12 @@ app.get('/api/check-license', async (req, res) => {
 app.post('/api/create-checkout-session', async (req, res) => {
   try {
     const { priceId, successUrl, cancelUrl, userId } = req.body;
+
+    if (!priceId || !successUrl || !cancelUrl || !userId) {
+      return res.status(400).json({ 
+        error: 'Missing required fields: priceId, successUrl, cancelUrl, userId' 
+      });
+    }
 
     const session = await stripe.checkout.sessions.create({
       mode: 'subscription',
@@ -89,11 +117,23 @@ app.post('/api/create-checkout-session', async (req, res) => {
       }
     });
 
-    res.json({ sessionId: session.id });
+    console.log(`Stripe session created for user: ${userId}`);
+    res.json({ 
+      sessionId: session.id,
+      url: session.url 
+    });
   } catch (error) {
     console.error('Stripe session error:', error);
     res.status(500).json({ error: error.message });
   }
+});
+
+// Get Stripe configuration
+app.get('/api/stripe-config', (req, res) => {
+  res.json({
+    publishableKey: process.env.STRIPE_PUBLISHABLE_KEY,
+    premiumPriceId: process.env.STRIPE_PREMIUM_PRICE_ID
+  });
 });
 
 // Webhook handler for Stripe
@@ -131,7 +171,9 @@ app.post('/api/webhook', express.raw({type: 'application/json'}), (req, res) => 
 
 function handleCheckoutSessionCompleted(session) {
   console.log('Checkout session completed:', session.id);
+  console.log('User ID:', session.client_reference_id);
   // TODO: Update user license in your database
+  // Example: set user premium status to true
 }
 
 function handleSubscriptionUpdated(subscription) {
@@ -159,4 +201,5 @@ const PORT = process.env.PORT || 3000;
 app.listen(PORT, () => {
   console.log(`🚀 Server running on port ${PORT}`);
   console.log(`🔗 Health check: http://localhost:${PORT}/api/health`);
+  console.log(`🌍 Environment: ${process.env.NODE_ENV || 'development'}`);
 });
